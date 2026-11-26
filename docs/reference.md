@@ -1,64 +1,96 @@
 # Reference
 
+For formal boundary contracts and error conditions, read [Interfaces](interfaces.md). For architectural background, read [Design](design.md).
+
 ## Concepts and Interfaces
 
-Cordoba's routing architecture relies on a pipeline of asynchronous generator functions called *reactors*. The router integrates with a global `Registry` and expects a companion library like Monterey to handle the registration and indexing of application routes. 
+Cordoba processes navigation and lifecycle events using pipelines of asynchronous generator functions (*reactors*) and `@dashkite/reactive` channels. It pairs with any route table implementing `query(target)` and `link({ name, bindings })` (such as `@dashkite/monterey` in the browser or a path-template table in Node.js).
 
-### The Application Registry
+### The Route Adapter
 
-Cordoba expects a page registry to be registered globally under the name `"application"`. This registry must provide key methods required for routing logic:
-- `query`: A function to match a URL against registered routes and return the matched page object.
-- `link`: A function to generate a URL from a route name and bindings.
-- `navigate`: A function to programmatically trigger navigation to a named route.
+A route adapter supplies two methods:
+- `query(target)` ($\to \{ \text{data}, \text{bindings} \} \mid \text{undefined}$): Matches a URL or target string against registered routes and returns `{ data, bindings }` (where `data.name` identifies the route and optional `data.apply(context)` executes route rendering).
+- `link({ name, bindings })` ($\to \text{URL} \mid \text{string} \mid \text{undefined}$): Generates a URL or path from a route name and parameter bindings.
+
+In legacy `Router.run` usage without an explicit `router` option, Cordoba retrieves this adapter from `@dashkite/registry` under `"application"`.
 
 ### The Pipeline Context
 
-As the router processes navigation events, it constructs a context object that flows through the reactor pipeline. The context contains details about the target page and the current connection state.
+As the router processes navigation events, it passes a context object through the middleware pipeline:
+- `url`: Resolved `URL` instance for the target route.
+- `data`: Route metadata (`name`, `public`, `apply`, etc.).
+- `bindings`: Parameters extracted from the URL by `router.query`.
+- `connected` *(when started via `Router.run`)*: Boolean indicating active session state from the `"presence"` `Topic`.
+- `connecting` *(when started via `Router.run`)*: Boolean indicating an active `"connect"` transition before `"connect"` or `"disconnect"` is published on `"presence"`.
 
-- `url`: The target URL for the navigation event.
-- `data`: Custom metadata associated with the target page (such as `name`, `public`, or rendering functions).
-- `bindings`: Extracted parameters from the URL matching the route template.
-- `connected`: A boolean indicating if the application is currently connected to backend services.
-- `connecting`: A boolean indicating if a connection is currently being established.
+---
 
-## Router
+## `Flow`
 
-The `Router` object provides the core pipeline management for client-side navigation. It intercepts browser navigation events and routes them through the registered middleware reactors.
+The `Flow` namespace (`import { Flow } from "@dashkite/cordoba"` or `import Flow from "@dashkite/cordoba/flow"`) provides the DOM-free Flow Navigator.
 
-### Router.run
+### `Flow.make`
 
-$Router.run: application \dashrightarrow \emptyset$
+$$Flow.make :: FlowOptions \to FlowHandle$$
 
-Initializes and starts the client-side routing pipeline. It establishes the internal reactive channel, sets up a global presence topic, and binds to the modern Browser Navigation API to capture `navigate` events.
+Creates a Flow Navigator configured with `{ flows, router, navigation?, before?, after?, onDisconnect?, identity? }`. Returns `{ start, emit, navigate, dispose, current }`:
 
-The `application` argument is an object specifying the middleware for the pipeline. It accepts two properties:
+- `start(initialTarget?)` ($\dashrightarrow Promise\langle void \rangle$): Starts the `EventReactor` and navigation pipelines, attaches `Navigate.bridge`, and navigates to `initialTarget` (unless `initialTarget == false`), syncing `navigation.currentEntry.url` via `"replace"` when a string/URL `initialTarget` differs from `currentEntry.url`.
+- `emit(event)` ($\dashrightarrow Promise\langle void \rangle$): Validates `{ scope?, name }` against `lifecycleEvents` and `scopePattern` (`/^[a-zA-Z][\w\-]*$/`, rejecting dotted `event.name`), publishes `{ scope?, name, destination?, route?, bindings?, result?, actor?, data?, identity? }`, and resolves after the matching flow transition completes.
+- `navigate(target, options?)` ($\dashrightarrow Promise\langle void \rangle$): Navigates to `{ name, bindings }` with optional `{ replace = false, refresh = false }`.
+- `dispose()` ($\to void$): Idempotently removes navigation listeners and closes internal channels.
+- `current`: Read-only getter returning `{ name, bindings, url, data }` for the active rendered route.
 
-- `before`: An asynchronous generator function that receives the incoming stream of context objects and yields them forward. This reactor runs *before* the destination page's primary execution function. It is the ideal place for authorization logic or preemptive redirects.
-- `after`: An asynchronous generator function that receives the stream of context objects *after* the page has been applied. It can be used for telemetry, scroll restoration, or post-render side effects.
+### `Flow.resolveTransition`
 
-By default, if `before` or `after` are omitted, Cordoba uses an identity function that simply yields the context forward without modification.
+$$Flow.resolveTransition :: (FlowMap, string?, LifecycleEvent) \to Transition \mid undefined$$
+
+Resolves a transition descriptor for `(routeName, event)` in strict precedence:
+1. `flows[routeName]["<scope>.<name>"]`
+2. `flows[routeName]["<name>"]`
+3. `flows.$global["<scope>.<name>"]`
+4. `flows.$global["<name>"]`
+
+### `Flow.resolveBindings`
+
+$$Flow.resolveBindings :: (TemplateBindings?, BindingContext?) \to Record\langle string, unknown \rangle$$
+
+Evaluates transition `bindings` templates supporting `$bindings.*`, `$result.*`, `$actor.*`, `$data.*`, `$identity`, and literals, throwing on unknown `$<root>` prefixes.
+
+---
+
+## `Router`
+
+### `Router.run`
+
+$$Router.run :: ApplicationOptions? \dashrightarrow Promise\langle RouterHandle \rangle$$
+
+Initializes and starts the routing pipeline with backward-compatible `Session.before` / `Session.after` hooks and the global `"presence"` `Topic` registered in `@dashkite/registry`, delegating navigation and optional declarative `flows` to `Flow.make`.
+
+Accepts `{ router?, flows?, navigation?, before?, after?, initialTarget?, onDisconnect?, identity? }` and resolves to `{ emit, navigate, dispose, flow, presence }`.
 
 #### Example
-
-This illustrates initializing the router and asserting its return type.
 
 ```coffeescript
 import Router from "@dashkite/cordoba"
 import Registry from "@dashkite/registry"
 import assert from "@dashkite/assert"
+import { Navigation } from "@virtualstate/navigation"
 
-# Mock the application registry for the test
-Registry.set "application", 
-  navigate: -> 
+Registry.set "application",
   query: -> { data: { name: "home" }, bindings: {} }
   link: -> "/"
 
-# Define a custom reactor
 before = ( source ) ->
   for await context from source
     yield context
+  return
 
-# Router.run returns a promise that resolves when the pipeline is initialized
-promise = Router.run { before }
-assert.ok promise instanceof Promise
+handle = await Router.run
+  before: before
+  navigation: new Navigation baseURL: "https://app.test/"
+  initialTarget: "/"
+
+assert.equal handle.flow.current.name, "home"
+do handle.dispose
 ```

@@ -1,15 +1,75 @@
 # Recipes
 
+## Declarative Flow Navigator (DOM-Free)
+
+This recipe configures `Flow.make` with declarative `flows`, scoped event disambiguation (`<scope>.<event>`), and multi-step `$return` preservation across `connect` and `author add`.
+
+```coffeescript
+import { Flow } from "@dashkite/cordoba"
+import { Navigation } from "@virtualstate/navigation"
+
+flows =
+  $global:
+    authenticate:
+      target: "connect"
+      preserveDestination: true
+    disconnect:
+      target: "posts view"
+      replace: true
+  connect:
+    success:
+      target: "$return"
+      fallback: "posts view"
+      replace: true
+    onboard:
+      target: "author add"
+      replace: true
+  "author add":
+    success:
+      target: "$return"
+      fallback: "posts view"
+      replace: true
+  "post view":
+    "remove.success":
+      target: "posts view"
+      replace: true
+    "comment-add.success":
+      target: "post view"
+      bindings:
+        post: "$bindings.post"
+      replace: true
+
+authenticated = false
+flow = undefined
+
+before = ( source ) ->
+  for await context from source
+    if ( !context.data.public ) && ( !authenticated )
+      flow.emit
+        name: "authenticate"
+        destination:
+          name: context.data.name
+          bindings: context.bindings
+    else
+      yield context
+  return
+
+flow = Flow.make
+  flows: flows
+  router: routeTable
+  navigation: new Navigation baseURL: "https://app.test/posts"
+  before: before
+
+await flow.start "/posts"
+```
+
+Note that `before` invokes `flow.emit(...)` without `await` when redirecting and skips yielding `context`, allowing the current pipeline turn to finish before the flow transition starts.
+
+---
+
 ## Basic Setup with Monterey
 
-This guide explains how to initialize Cordoba alongside Monterey. Cordoba provides the reactive routing engine, while Monterey serves as the expected companion library for route registration and matching.
-
-### What is the step-by-step algorithm?
-
-First, initialize a Monterey registry to manage the application's routes.
-Second, register a page within the registry to define the destination and its behavior.
-Third, register the Monterey instance in the global Registry under the name `"application"`.
-Finally, execute the router using the `run` method to start listening for navigation events.
+In browser applications using `@dashkite/monterey`, register the Monterey instance under `"application"` and call `Router.run`:
 
 ```coffeescript
 import Registry from "@dashkite/registry"
@@ -18,102 +78,73 @@ import Router from "@dashkite/cordoba"
 
 pages = Monterey.make()
 
-pages.add "/", 
+pages.add "/",
   name: "home"
-  apply: (context) ->
-    # rendering logic goes here
-    console.log "Navigated to home"
+  apply: ( context ) ->
+    context
 
 Registry.set "application", pages
 
-Router.run()
+handle = await Router.run()
 ```
+
+---
 
 ## Standalone Setup Without Monterey
 
-This guide explains how to use Cordoba without Monterey by implementing a custom application registry. Cordoba expects a specific interface from the registered `"application"` object, allowing developers to bring their own matching logic.
-
-### What is the step-by-step algorithm?
-
-First, define a custom object that implements the required registry interface: `navigate`, `query`, and `link`.
-Second, implement the `query` method to match a target URL and return a page object with `data` and `bindings`.
-Third, register the custom object in the global Registry under the name `"application"`.
-Finally, initialize the router.
+You can pass any custom `{ query, link }` route adapter directly to `Router.run` (or register it under `"application"`):
 
 ```coffeescript
-import Registry from "@dashkite/registry"
 import Router from "@dashkite/cordoba"
 
-# implementation of custom routing tree goes here
-router = new CustomTree()
-
-customRegistry =
-  navigate: ({ name, bindings }) ->
-    window.location.assign router.resolve name, bindings
-  query: (url) ->
-    match = router.match url.pathname
-    data: { name: match.name }
-    bindings: match.params
+router =
+  query: ( url ) ->
+    match = customTree.match url.pathname
+    if match?
+      data: { name: match.name }
+      bindings: match.params
   link: ({ name, bindings }) ->
-    router.resolve name, bindings
+    customTree.resolve name, bindings
 
-Registry.set "application", customRegistry
-
-Router.run()
+handle = await Router.run { router }
 ```
+
+---
 
 ## Authorizing Access with Middleware
 
-This guide explains how to protect specific routes using the `before` reactor. Cordoba processes navigation events through asynchronous generators, allowing middleware to asynchronously inspect state before proceeding.
-
-### What is the step-by-step algorithm?
-
-First, define an asynchronous generator function for the `before` reactor.
-Second, iterate over the incoming navigation contexts using a `for await...from` loop.
-Third, inspect the context data to determine if the developer holds the required authorization.
-If authorized, yield the context to continue the pipeline; otherwise, invoke the registry to redirect.
-Finally, pass the reactor to `Router.run`.
+Use the `before` reactor alongside `handle.navigate` or `handle.emit` to intercept protected routes:
 
 ```coffeescript
 import Router from "@dashkite/cordoba"
-import Registry from "@dashkite/registry"
+
+handle = undefined
 
 before = ( source ) ->
-  application = await Registry.get "application"
   for await context from source
-    
-    # implementation of custom authorization check goes here
-    authorized = checkAuthorization context.data, context.profile
-    
-    if authorized
+    if checkAuthorization context.data, context.connected
       yield context
     else
-      application.navigate name: "connect"
+      handle.navigate { name: "connect" }
+  return
 
-Router.run { before }
+handle = await Router.run { before }
 ```
+
+---
 
 ## Handling Post-Render Side Effects
 
-This guide explains how to execute logic after a page has rendered using the `after` reactor. Because Cordoba's pipeline flows sequentially, the `after` reactor receives contexts only after the destination page's `apply` function completes.
-
-### What is the step-by-step algorithm?
-
-First, define an asynchronous generator function for the `after` reactor.
-Second, iterate over the incoming contexts yielded by the rendering step.
-Third, perform the desired side effects, such as updating telemetry or manipulating scroll position.
-Finally, yield the context so the pipeline completes naturally.
+Use the `after` reactor to execute side effects after `Page.go` (`data.apply`) finishes:
 
 ```coffeescript
 import Router from "@dashkite/cordoba"
 
 after = ( source ) ->
   for await context from source
-    
-    # implementation of telemetry dispatch goes here
     recordTelemetry context.url.pathname, context.data.name
-    
     yield context
+  return
 
-Router.run { after }
+await Router.run { after }
 ```

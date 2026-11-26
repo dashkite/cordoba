@@ -1,17 +1,20 @@
 # Cordoba
 
-*A reactive client-side router.*
+*A reactive, DOM-free Navigation API router and declarative Flow Navigator.*
 
 [![Hippocratic License HL3-CORE](https://img.shields.io/static/v1?label=Hippocratic%20License&message=HL3-CORE&labelColor=5e2751&color=bc8c3d)](https://firstdonoharm.dev/version/3/0/core.html)
 
-Cordoba is a reactive client-side router that leverages the browser-native Navigation API to provide a routing experience. It uses event streams and a pipeline-based approach to navigation, allowing for flexible middleware and page management.
+Cordoba is a reactive client-side router and declarative Flow Navigator built on the Navigation API. It coordinates navigation middleware pipelines and application lifecycle transitions (`authenticate`, `onboard`, `success`, `failure`, `cancel`, `disconnect`) with zero hard dependencies on `window` or `document`.
 
 ## Features
 
-- Built on the modern Browser Navigation API
-- Reactive event pipeline for routing
-- Composable middleware using asynchronous generator functions
-- Integration with DashKite Registry and River
+- Built on the Navigation API (`@virtualstate/navigation`) for both browser and Node.js
+- DOM-free `Flow` navigator with scoped `<scope>.<event>` transition precedence
+- Multi-step `$return` destination preservation across `authenticate` and `onboard`
+- Expression-driven route bindings (`$bindings.*`, `$result.*`, `$actor.*`, `$data.*`, `$identity`)
+- Same-URL `refresh` and `replace` history transitions
+- Composable async-generator middleware (`before`, `after`) via `@dashkite/river`
+- Backward-compatible `Router.run` with `@dashkite/registry` and `"presence"` `Topic`
 
 ## Installation
 
@@ -21,28 +24,42 @@ pnpm install @dashkite/cordoba
 
 ## Usage
 
-Cordoba expects a compatible page registry to be registered in the Registry under the name `"application"`.
+### Declarative Flow Navigator
 
-Initialize the router by calling `run` with optional hooks.
+```coffeescript
+import { Flow } from "@dashkite/cordoba"
+
+flow = Flow.make
+  flows: flows
+  router: routeTable
+  navigation: navigation
+  before: authGuard
+
+await flow.start "/posts"
+await flow.emit { scope: "remove", name: "success" }
+do flow.dispose
+```
+
+### Registry-Backed `Router.run`
 
 ```coffeescript
 import Router from "@dashkite/cordoba"
-import Registry from "@dashkite/registry"
 
-# Optional hook for pre-navigation logic
 before = ( source ) ->
   for await context from source
     if isAuthorized context
       yield context
     else
-      application = await Registry.get "application"
-      application.navigate name: "login"
+      handle.navigate { name: "connect" }
+  return
 
-Router.run { before }
+handle = await Router.run { before }
 ```
 
-## Other Resources
+## Documentation
 
+- [Design](docs/design.md)
+- [Interfaces](docs/interfaces.md)
 - [Reference](docs/reference.md)
 - [Recipes](docs/recipes.md)
 - [Testing](docs/testing.md)

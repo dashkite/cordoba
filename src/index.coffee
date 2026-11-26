@@ -1,30 +1,8 @@
-import "@virtualstate/navigation/polyfill"
 import Registry from "@dashkite/registry"
-import Channel from "@dashkite/reactive/channel"
 import Topic from "@dashkite/reactive/topic"
-import { start } from "@dashkite/river"
 import { pipe, identity } from "@dashkite/joy/function"
-
-Navigate =
-
-  navigable: ( event ) ->
-    event.canIntercept &&
-      ( !event.hashChange ) &&
-      ( !event.downloadRequest ) &&
-      ( !event.formData ) &&
-      ( event.navigationType in [ "push", "replace", "traverse" ])
-
-  bridge: ( navigation ) ->
-    globalThis.navigation?.addEventListener "navigate", ( event ) ->
-      if Navigate.navigable event
-        url = new URL event.destination.url
-        changed = url.href != window.location.href
-        event.intercept handler: ->
-          if changed
-            navigation.send { name: "navigate", target: url }
-
-valid = ( event ) ->
-  ( event.name == "navigate" ) && event.target?
+import { isObject } from "@dashkite/joy/type"
+import Flow from "./flow"
 
 Router =
 
@@ -32,51 +10,37 @@ Router =
     before: identity
     after: identity
 
-  run: ( application ) ->
+  run: ( application = {}) ->
+    if !( isObject application )
+      throw new TypeError "cordoba: application must be an object"
 
-    application = { @defaults..., application... }
+    config = { @defaults..., application... }
+    router = config.router ? await Registry.get "application"
+    navigationTarget = config.navigation ? globalThis.navigation
 
-    router = await Registry.get "application"
-    
-    # initialize internal navigation channel and public presence topic
-    navigation = Channel.make()
     presence = Registry.set "presence", Topic.make()
+    presenceSubscription = presence.subscribe()
 
-    # initialize state
-    session = { connected: false, connecting: false }
-
-    Page =
-
-      find: ( source ) ->
-        for await event from source when valid event
-          if ( page = router.query event.target )?
-            # TODO this feels like it should be easier somehow
-            # maybe just bundle the URL with the page in Monetery
-            { data: { name }, bindings } = page
-            url = router.link { name, bindings }
-            yield { page..., url }
-          else
-            console.warn "cordoba: unable to find page", event.target
-
-      go: ( source ) ->
-        for await context from source
-          yield await context.data.apply context
+    session =
+      connected: false
+      connecting: false
 
     Session =
 
       before: ( source ) ->
         for await context from source
           yield { context..., session... }
+        return
 
       after: ( source ) ->
         for await context from source
-          if context.data.name == "connect"
+          if context.data?.name == "connect"
             session.connecting = true
           yield context
+        return
 
-    # Manage global disconnect
     do ->
-      for await event from presence.subscribe()
+      for await event from presenceSubscription
         switch event.name
           when "connect"
             session.connected = true
@@ -84,25 +48,31 @@ Router =
           when "disconnect", "rejected"
             session.connected = false
             session.connecting = false
+      return
 
-    # Run the Pipeline
-    reactor = pipe [
-      Page.find
-      Session.before
-      application.before
-      Page.go
-      Session.after
-      application.after
-    ]
+    flow = Flow.make
+      flows: config.flows ? {}
+      router: router
+      navigation: navigationTarget
+      before: pipe [ Session.before, config.before ]
+      after: pipe [ Session.after, config.after ]
+      onDisconnect: config.onDisconnect
+      identity: config.identity
 
-    start reactor navigation.listen()
+    await flow.start config.initialTarget
 
-    # handle browser navigation events
-    Navigate.bridge navigation
+    dispose = ->
+      if ( !presence.closed ) && ( !presenceSubscription.closed )
+        presence.unsubscribe presenceSubscription
+      flow.dispose()
 
-    # Initial navigation
-    navigation.send 
-      name: "navigate"
-      target: window.location
+    {
+      emit: flow.emit
+      navigate: flow.navigate
+      dispose: dispose
+      flow: flow
+      presence: presence
+    }
 
+export { Router, Flow }
 export default Router

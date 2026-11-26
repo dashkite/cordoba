@@ -1,23 +1,27 @@
 # Technical Notes
 
-### Navigation API Integration
+### Navigation API Integration & Same-URL Refresh
 
-Cordoba delegates low-level transition details to the modern [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API). The Navigation API provides a modern, decoupled interface for managing the registration of processes for reacting to page navigation or link clicks in single-page applications. It allows the browser to handle a great many details about the transition process.
+Cordoba delegates low-level history and transition details to the [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API) via `@virtualstate/navigation`.
 
-While the recommended companion library, Monterey, is focused on the registration of *routes* (built on the URL template technology URL Codex) and presenting a stable ordering that affects route matching, Cordoba is interested in wrapping the Navigation API itself.
+`Navigate.bridge` attaches a `"navigate"` listener on the configured `navigation` instance and intercepts navigable `"push"`, `"replace"`, and `"traverse"` transitions whenever the destination URL differs from `currentEntry.url` **or** `event.info?.refresh` is truthy. That allows scoped in-place transitions (such as `comment-add.success` on `post view`) to re-run the route pipeline without adding duplicate history entries (`history: "replace"`).
 
-### Reactive Navigation Interface
+### Listener Cleanup (`AbortController`)
 
-Cordoba establishes a reactor interface to compose with the browser navigation using DashKite's reactive programming style. 
+`@virtualstate/navigation`'s `EventTargetListeners` implementation does not honor `{ signal }` passed in `addEventListener` options. `Navigate.bridge` therefore registers an explicit `abort` listener on `AbortController.signal` that invokes `navigation.removeEventListener("navigate", onNavigate)` and guards `onNavigate` with `!signal?.aborted`, ensuring `dispose()` stops interception cleanly.
 
-The `Navigate.bridge` function listens for the `navigate` event on `globalThis.navigation`, intercepts valid navigations (such as push, replace, and traverse), and sends them to the internal reactive channel.
+### Node.js / Browser Polyfill Compatibility
 
-Because the `navigate` event is performance-sensitive, we must avoid generators in the immediate event listener. Therefore, the most proximate part of the handler is written imperatively to ensure optimal performance, before bridging the events into the asynchronous pipeline.
+`@virtualstate/navigation@1.0.1-alpha.209` maps `"./polyfill"` `"require"` to a CommonJS bundle inside a `"type": "module"` package, which fails under Node.js CommonJS `require()`. Cordoba loads `@virtualstate/navigation/polyfill` dynamically via `await import(...)` inside `Flow.start` only when `typeof window != "undefined"` and `globalThis.navigation` is absent, keeping `build/node/` completely DOM-free while preserving automatic browser polyfilling.
 
-### Pipeline Architecture
+### Pipeline & Flow Reactor Coordination
 
-The router processes navigation events through a pipeline composed of several asynchronous generator functions (reactors). The pipeline is defined using `@dashkite/joy/function`'s `pipe` utility and executed by `@dashkite/river`'s `start` function.
+Cordoba runs two independent `@dashkite/reactive` channels driven by `@dashkite/river`'s `start`:
+- `navigations`: `track -> Page.find -> before -> Page.go -> after` inside a `runPipeline` recovery loop that rejects only the active navigation's deferred on in-flight errors (`Page.find`, `before`, `after`) and keeps the pipeline alive for subsequent navigations (while exiting cleanly on startup errors or `dispose()`).
+- `events`: `EventReactor` matching `"authenticate, onboard, success, failure, cancel, disconnect"` and dispatching at most one transition via `Flow.resolveTransition`
+
+`Flow.navigate` (and `startFlow`'s `"replace"` URL sync) serializes calls FIFO through a `Promise.allSettled`-backed tail queue (`navigateTail`) and awaits any active external `navigationTarget.transition` via a bounded `waitForActiveTransition` loop before invoking `navigationTarget.navigate(...)`, preventing `AbortError` collisions and ensuring failed navigations do not poison subsequent queued calls.
 
 ### Presence and Connection State
 
-Cordoba utilizes a global presence topic to track the connection state. By listening to "connect", "disconnect", and "rejected" events on this topic, it maintains a `session` object indicating whether the application is connected or in the process of connecting.
+`Router.run` registers a `"presence"` `Topic` in `@dashkite/registry` and subscribes to `"connect"`, `"disconnect"`, and `"rejected"` events to update `session` (`{ connected, connecting }`) for `Session.before` and `Session.after`, unsubscribing cleanly on `dispose()`.

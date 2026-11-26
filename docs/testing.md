@@ -1,18 +1,26 @@
 # Testing
 
-This document describes the testing approach for Cordoba.
+This document describes the testing and linting workflow for `@dashkite/cordoba`.
 
-## How are tests structured?
+## Test Suite Architecture
 
-The tests for Cordoba are written using `@dashkite/amen` and `@dashkite/assert`.
-The test suite is defined in the `test/` directory, utilizing Amen's hierarchical test structure and asynchronous capabilities.
+Tests are written declaratively using `@dashkite/amen`, `@dashkite/amen-console`, and `@dashkite/assert` in `test/` with **zero mocks**:
 
-## How to execute tests?
+- `test/helpers.coffee`: Real URL/path-template route table (`{ query, link }`), Central Park `flows` fixture, and real `@virtualstate/navigation` `Navigation` factory.
+- `test/flow.coffee`: Tests `Flow.resolveTransition` precedence (`<scope>.<name>` -> `<name>` -> `$global.<scope>.<name>` -> `$global.<name>`), `Flow.resolveBindings` (`$bindings.*`, `$result.*`, `$actor.*`, `$data.*`, `$identity`, literals, unknown root rejection), `$return` preservation across `connect` and `onboard`, `fallback`, `$global.failure` `$return` clearing vs. in-page retry/`preserveDestination: true` preservation, same-URL `refresh` with `replace: true`, `cancel`/`disconnect` cleanup, `dispose()`, strict `emit`/`resolveTransition` lifecycle validation, FIFO concurrent `navigate()` and rapid `emit()` serialization (including failed-navigation non-poisoning), pipeline error recovery across `before`/`after`/`router.query`/`router.link`, `start(url)` `currentEntry` sync, `traverse` (`back`/`forward`) interception, and public boundary preconditions.
+- `test/router.coffee`: Tests `Router.run` backward compatibility (`Registry("application")`, `presence` `Topic`, `Session.before`/`Session.after`) and Flow integration.
+- `test/index.coffee`: Top-level Amen runner executed in Node.js (`build/node/test/index.js`).
 
-ALWAYS execute the test suite by running the following command from the repository root:
+## Executing Tests and Linting
+
+Run the test suite (this compiles both `browser` and `node` targets automatically — do not run `pnpm build` beforehand):
 
 ```bash
-npx genie test
+pnpm test
 ```
 
-This ensures the test environment is correctly prepared and the tests are executed using the DashKite Genie task manager.
+Run deterministic CoffeeScript linting:
+
+```bash
+npx genie lint
+```
