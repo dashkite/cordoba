@@ -301,7 +301,8 @@ makeFlow = ( options ) ->
     else
       if event.name == "cancel"
         returnTarget = undefined
-      else if ( event.name == "failure" ) && ( !transition.preserveDestination )
+      else if ( event.name == "failure" ) &&
+          ( !( transition.preserveDestination || event.preserveDestination ))
         returnTarget = undefined
       name: transition.target
       bindings: resolvedBindings
@@ -314,7 +315,7 @@ makeFlow = ( options ) ->
         await options.onDisconnect event
 
     if transition?
-      if transition.preserveDestination
+      if transition.preserveDestination || event.preserveDestination
         candidate = selectCandidate event, current
         if ( candidate? ) && ( candidate.name != transition.target )
           returnTarget =

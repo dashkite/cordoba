@@ -53,10 +53,10 @@ Cordoba avoids double transitions by routing all six lifecycle events through on
 
 Authentication and onboarding often span multiple views (`protected route -> connect -> author add -> protected route`):
 
-1. When a transition sets `preserveDestination: true` (typically `$global.authenticate`), Cordoba captures `event.destination`, `{ name: event.route, bindings: event.bindings }`, or `current`—unless `candidate.name == transition.target` (preventing self-clobbering if authentication is re-triggered while already on `connect`).
+1. When either a transition or an emitted event sets `preserveDestination: true` (typically `$global.authenticate` or a route-guard `authenticate` event), Cordoba captures `event.destination`, `{ name: event.route, bindings: event.bindings }`, or `current`—unless `candidate.name == transition.target` (preventing self-clobbering if authentication is re-triggered while already on `connect`).
 2. An intermediate transition such as `connect.onboard -> author add` does not clear the saved destination, so `$return` survives onboarding.
 3. When a transition targets `"$return"`, Cordoba pops the saved destination and merges its bindings with any resolved `transition.bindings`. If no destination was saved, it uses `transition.fallback` if present, or rejects with an error.
-4. Emitting `"cancel"` or `"disconnect"` clears any saved `$return` destination (and `"disconnect"` invokes `options.onDisconnect` if provided). Emitting `"failure"` also clears any saved `$return` destination when it executes a `failure` transition (such as `$global.failure` to `posts view`) without `preserveDestination: true`, while preserving `$return` when no `failure` transition runs (allowing in-page retries).
+4. Emitting `"cancel"` or `"disconnect"` clears any saved `$return` destination (and `"disconnect"` invokes `options.onDisconnect` if provided). Emitting `"failure"` also clears any saved `$return` destination when it executes a `failure` transition (such as `$global.failure` to `posts view`) without `preserveDestination: true` on either the transition or the event, while preserving `$return` when no `failure` transition runs (allowing in-page retries).
 
 ---
 

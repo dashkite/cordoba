@@ -36,7 +36,7 @@ $$Flow.make :: FlowOptions \to FlowHandle$$
 Creates a Flow Navigator configured with `{ flows, router, navigation?, before?, after?, onDisconnect?, identity? }`. Returns `{ start, emit, navigate, dispose, current }`:
 
 - `start(initialTarget?)` ($\dashrightarrow Promise\langle void \rangle$): Starts the `EventReactor` and navigation pipelines, attaches `Navigate.bridge`, and navigates to `initialTarget` (unless `initialTarget == false`), syncing `navigation.currentEntry.url` via `"replace"` when a string/URL `initialTarget` differs from `currentEntry.url`.
-- `emit(event)` ($\dashrightarrow Promise\langle void \rangle$): Validates `{ scope?, name }` against `lifecycleEvents` and `scopePattern` (`/^[a-zA-Z][\w\-]*$/`, rejecting dotted `event.name`), publishes `{ scope?, name, destination?, route?, bindings?, result?, actor?, data?, identity? }`, and resolves after the matching flow transition completes.
+- `emit(event)` ($\dashrightarrow Promise\langle void \rangle$): Validates `{ scope?, name }` against `lifecycleEvents` and `scopePattern` (`/^[a-zA-Z][\w\-]*$/`, rejecting dotted `event.name`), publishes `{ scope?, name, preserveDestination?, destination?, route?, bindings?, result?, actor?, data?, identity? }`, and resolves after the matching flow transition completes.
 - `navigate(target, options?)` ($\dashrightarrow Promise\langle void \rangle$): Navigates to `{ name, bindings }` with optional `{ replace = false, refresh = false }`.
 - `dispose()` ($\to void$): Idempotently removes navigation listeners and closes internal channels.
 - `current`: Read-only getter returning `{ name, bindings, url, data }` for the active rendered route.

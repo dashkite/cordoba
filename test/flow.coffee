@@ -215,6 +215,92 @@ runLifecycleNavigationTests = ->
       finally
         do flow.dispose
 
+    test "preserves $return via event.preserveDestination", ->
+      authenticated = false
+      navigation = createNavigation "/posts"
+      router = createRouteTable undefined, protectedRoutes: [ "post edit" ]
+      flows =
+        $global:
+          authenticate:
+            target: "connect"
+        connect:
+          success:
+            target: "$return"
+            fallback: "posts view"
+            replace: true
+          onboard:
+            target: "author add"
+            replace: true
+        "author add":
+          success:
+            target: "$return"
+            fallback: "posts view"
+            replace: true
+
+      flow = undefined
+      before = ( source ) ->
+        for await context from source
+          if ( !context.data.public ) && ( !authenticated )
+            flow.emit
+              name: "authenticate"
+              preserveDestination: true
+              destination:
+                name: context.data.name
+                bindings: context.bindings
+          else
+            yield context
+        return
+
+      flow = Flow.make
+        flows: flows
+        router: router
+        navigation: navigation
+        before: before
+
+      navigateTypes = []
+      navigation.addEventListener "navigate", ( event ) ->
+        navigateTypes.push event.navigationType
+
+      try
+        await flow.start "/posts"
+        await flow.navigate { name: "post edit", bindings: { post: "p1" }}
+        await waitMicrotasks()
+        assert.equal flow.current.name, "connect"
+
+        authenticated = true
+        await flow.emit { name: "onboard" }
+        assert.equal flow.current.name, "author add"
+
+        await flow.emit { name: "success" }
+        assert.equal flow.current.name, "post edit"
+        assert.equal flow.current.bindings.post, "p1"
+        assert.equal navigation.currentEntry.url,
+          "https://central-park.test/posts/p1/edit"
+        assert.equal navigateTypes[ navigateTypes.length - 1 ], "replace"
+
+        await flow.emit
+          name: "authenticate"
+          preserveDestination: true
+          route: "post edit"
+          bindings: { post: "p2" }
+        assert.equal flow.current.name, "connect"
+
+        await flow.emit { name: "success" }
+        assert.equal flow.current.name, "post edit"
+        assert.equal flow.current.bindings.post, "p2"
+        assert.equal navigation.currentEntry.url,
+          "https://central-park.test/posts/p2/edit"
+
+        await flow.emit
+          name: "authenticate"
+          destination: { name: "post add", bindings: {}}
+        assert.equal flow.current.name, "connect"
+
+        await flow.emit { name: "success" }
+        assert.equal flow.current.name, "posts view"
+      finally
+        do flow.dispose
+
     test "uses fallback when $return has no saved destination", ->
       navigation = createNavigation "/connect"
       router = createRouteTable()
