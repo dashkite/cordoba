@@ -65,7 +65,50 @@ await flow.start "/posts"
 
 Note that `before` invokes `flow.emit(...)` without `await` when redirecting and skips yielding `context`, allowing the current pipeline turn to finish before the flow transition starts.
 
----
+## Chicago Event Selectors and Optimistic Origin Rollback
+
+Flow tables support `@dashkite/reactive/event-selector` lists, property filters (`[operation='archive']`), and deferred optimistic rollback via `event.origin`. When an optimistic save navigates immediately from `"post edit"` to `"post view"` and the background request later emits a Chicago failure event carrying `origin: { route, target, bindings }`, Cordoba resolves `flows[origin.route]` with `origin.bindings`—unless the author has already moved on to an unrelated route.
+
+```coffeescript
+import { Flow } from "@dashkite/cordoba"
+import { Navigation } from "@virtualstate/navigation"
+
+flows =
+  $global:
+    "authenticate, unauthorized":
+      target: "connect"
+      preserveDestination: true
+  "post edit":
+    success:
+      target: "post view"
+      bindings:
+        post: "$bindings.post"
+    "conflict[operation='archive']":
+      target: "posts view"
+      replace: true
+    "bad-request, conflict, unprocessable-entity":
+      target: "post edit"
+      bindings:
+        post: "$bindings.post"
+      replace: true
+
+flow = Flow.make
+  flows: flows
+  router: routeTable
+  navigation: new Navigation baseURL: "https://app.test/posts/p1/edit"
+
+await flow.start "/posts/p1/edit"
+await flow.navigate { name: "post view", bindings: { post: "draft-slug" }}
+
+# Rolls back to /posts/p1/edit using origin.bindings when still on post view
+await flow.emit
+  scope: "response"
+  name: "unprocessable-entity"
+  origin:
+    route: "post edit"
+    target: "post view"
+    bindings: { post: "p1" }
+```
 
 ## Basic Setup with Monterey
 
@@ -88,11 +131,9 @@ Registry.set "application", pages
 handle = await Router.run()
 ```
 
----
-
 ## Standalone Setup Without Monterey
 
-You can pass any custom `{ query, link }` route adapter directly to `Router.run` (or register it under `"application"`):
+Pass any custom `{ query, link }` route adapter directly to `Router.run` (or register it under `"application"`):
 
 ```coffeescript
 import Router from "@dashkite/cordoba"
@@ -108,8 +149,6 @@ router =
 
 handle = await Router.run { router }
 ```
-
----
 
 ## Authorizing Access with Middleware
 
@@ -130,8 +169,6 @@ before = ( source ) ->
 
 handle = await Router.run { before }
 ```
-
----
 
 ## Handling Post-Render Side Effects
 

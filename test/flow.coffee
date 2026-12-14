@@ -60,12 +60,186 @@ runTransitionTests = ->
         name: "onboard"
       assert.equal missing, undefined
 
-    test "rejects dotted event.name in resolveTransition", ->
+    test "rejects dotted or invalid event.name in resolveTransition", ->
       badScoped = ->
         Flow.resolveTransition centralParkFlows, "post view",
           name: "remove.success"
       assert.throws badScoped,
         "cordoba: event.name must not contain '.' (use { scope, name } instead)"
+
+      badIdentifier = ->
+        Flow.resolveTransition centralParkFlows, "post view",
+          name: "123-invalid"
+      assert.throws badIdentifier,
+        "cordoba: event.name must be a valid identifier without '.'"
+
+    test "validates Reactive selector patterns via Flow.isValidSelector", ->
+      validPatterns = [
+        "success"
+        "bad-request"
+        "unprocessable-entity"
+        "remove.success"
+        "response.bad-gateway"
+        "*.conflict"
+        "response.*"
+        "*"
+        "!cancel"
+        "!auth.failure"
+        "!*"
+        "bad-request, conflict, unprocessable-entity"
+        "response.conflict, *.bad-gateway"
+        "conflict[operation]"
+        "conflict[!operation]"
+        "conflict[operation='add']"
+        "conflict[operation=\"add\"]"
+        "value[url='https://dashkite.com?a=1&b=2']"
+        "value[tags='a,b|c[0]']"
+        "*[operation='add']"
+      ]
+      for pattern in validPatterns
+        assert.equal ( Flow.isValidSelector pattern ), true
+
+      invalidPatterns = [
+        undefined
+        null
+        42
+        {}
+        []
+        ""
+        "   "
+        "success\nfailure"
+        ",success"
+        "success,"
+        "success, , failure"
+        ","
+        "success & failure"
+        "success | failure"
+        "bad-request, conflict | not-found"
+        "conflict[operation"
+        "conflict]"
+        "conflict[[operation]]"
+        "conflict[operation='add]"
+        "conflict[]"
+        "conflict[operation=add]"
+        "conflict[a='1'][b='2']"
+        "123bad"
+        "a.b.c"
+        "*.*"
+        "success failure"
+        "$global"
+        "[operation]"
+        "!"
+      ]
+      for pattern in invalidPatterns
+        assert.equal ( Flow.isValidSelector pattern ), false
+      return
+
+    test "matches comma-separated and property selectors by specificity", ->
+      flows =
+        "post edit":
+          "!cancel":
+            target: "not-cancel"
+          "*":
+            target: "wildcard"
+          "*[operation='edit']":
+            target: "wildcard-prop"
+          "bad-request, conflict, unprocessable-entity":
+            target: "validation-error"
+          "conflict[operation='edit']":
+            target: "conflict-edit"
+          "response.*":
+            target: "response-any"
+          "response.*[operation='edit']":
+            target: "response-any-edit"
+          "response.conflict":
+            target: "response-conflict"
+          "response.conflict[operation='edit']":
+            target: "response-conflict-edit"
+
+      pick = ( event ) ->
+        ( Flow.resolveTransition flows, "post edit", event )?.target
+
+      assert.equal ( pick { name: "not-found" }), "not-cancel"
+      assert.equal ( pick { name: "cancel" }), "wildcard"
+      assert.equal ( pick { name: "not-found", operation: "edit" }),
+        "wildcard-prop"
+      assert.equal ( pick { scope: "model", name: "unprocessable-entity" }),
+        "validation-error"
+      assert.equal ( pick { scope: "model", name: "conflict" }),
+        "validation-error"
+      assert.equal (
+        pick { scope: "model", name: "conflict", operation: "edit" }
+      ), "conflict-edit"
+      assert.equal ( pick { scope: "response", name: "bad-gateway" }),
+        "response-any"
+      assert.equal (
+        pick { scope: "response", name: "bad-gateway", operation: "edit" }
+      ), "response-any-edit"
+      assert.equal ( pick { scope: "response", name: "conflict" }),
+        "response-conflict"
+      assert.equal (
+        pick { scope: "response", name: "conflict", operation: "edit" }
+      ), "response-conflict-edit"
+
+      tieFlows =
+        "post add":
+          "bad-request, conflict":
+            target: "first"
+          "conflict, unprocessable-entity":
+            target: "second"
+      tied = Flow.resolveTransition tieFlows, "post add",
+        scope: "response"
+        name: "conflict"
+      assert.equal tied.target, "first"
+
+    test "resolves event.origin route precedence and skips stale origin", ->
+      flows =
+        $global:
+          "bad-gateway":
+            target: "connect"
+          conflict:
+            target: "posts view"
+        "post add":
+          "bad-request, conflict, unprocessable-entity":
+            target: "post add"
+            replace: true
+        "post view":
+          "not-found":
+            target: "posts view"
+            replace: true
+
+      rollback = Flow.resolveTransition flows, "post view",
+        scope: "response"
+        name: "conflict"
+        origin:
+          route: "post add"
+          target: "post view"
+      assert.equal rollback.target, "post add"
+      assert.equal rollback.replace, true
+
+      currentFallback = Flow.resolveTransition flows, "post view",
+        scope: "response"
+        name: "not-found"
+        origin:
+          route: "post add"
+          target: "post view"
+      assert.equal currentFallback.target, "posts view"
+
+      globalFallback = Flow.resolveTransition flows, "post view",
+        scope: "response"
+        name: "bad-gateway"
+        origin:
+          route: "post add"
+          target: "post view"
+      assert.equal globalFallback.target, "connect"
+
+      stale = Flow.resolveTransition flows, "author view",
+        scope: "response"
+        name: "conflict"
+        origin:
+          route: "post add"
+          target: "post view"
+      assert.equal stale, undefined
 
     test "resolves $bindings, $result, $actor, $data, $identity, literals", ->
       template =
@@ -476,6 +650,16 @@ runBoundaryTests = ->
       badRouter = -> Flow.make { flows: {}, router: {}}
       assert.throws badRouter, "cordoba: router must provide query and link"
 
+      badSelector = ->
+        Flow.make
+          flows:
+            "post add":
+              "conflict & bad-request":
+                target: "posts view"
+          router: createRouteTable()
+      assert.throws badSelector,
+        "cordoba: invalid event selector conflict & bad-request"
+
     test "rejects $return without saved destination or fallback", ->
       navigation = createNavigation "/connect"
       router = createRouteTable()
@@ -496,7 +680,7 @@ runBoundaryTests = ->
       finally
         do flow.dispose
 
-    test "emit rejects missing or empty event.name", ->
+    test "emit validates event identifiers and accepts Chicago events", ->
       navigation = createNavigation "/posts"
       flow = Flow.make
         flows: centralParkFlows
@@ -514,9 +698,13 @@ runBoundaryTests = ->
           "(use { scope, name } instead)"
         await assert.rejects emitDotted, expectedDotted
 
-        emitUnknown = -> flow.emit { name: "unknown" }
-        await assert.rejects emitUnknown,
-          "cordoba: unknown lifecycle event unknown"
+        emitInvalidName = -> flow.emit { name: "123-invalid" }
+        await assert.rejects emitInvalidName,
+          "cordoba: event.name must be a valid identifier without '.'"
+
+        emitSpacedName = -> flow.emit { name: "bad name" }
+        await assert.rejects emitSpacedName,
+          "cordoba: event.name must be a valid identifier without '.'"
 
         emitDottedScope = ->
           flow.emit { scope: "bad.scope", name: "success" }
@@ -527,8 +715,30 @@ runBoundaryTests = ->
           flow.emit { scope: "", name: "success" }
         await assert.rejects emitEmptyScope,
           "cordoba: event.scope must be a valid identifier without '.'"
+
+        emitInvalidOrigin = ->
+          flow.emit { name: "conflict", origin: "post add" }
+        await assert.rejects emitInvalidOrigin,
+          "cordoba: event.origin must be an object"
+
+        chicagoEvents = [
+          "bad-request"
+          "unauthorized"
+          "forbidden"
+          "not-found"
+          "method-not-allowed"
+          "conflict"
+          "unprocessable-entity"
+          "bad-gateway"
+          "internal-server-error"
+          "error"
+        ]
+        for name in chicagoEvents
+          result = await flow.emit { scope: "response", name }
+          assert.equal result, undefined
       finally
         do flow.dispose
+      return
 
   ]
 
@@ -896,6 +1106,203 @@ runResilienceTests = ->
         assert.equal flow.current.bindings.post, "p1"
         assert.equal navigation.currentEntry.url,
           "https://central-park.test/posts/p1"
+      finally
+        do flow.dispose
+
+    test "rolls back deferred optimistic event.origin unless navigated away", ->
+      navigation = createNavigation "/posts/p1/edit"
+      router = createRouteTable()
+      flows =
+        $global:
+          "authenticate, unauthorized":
+            target: "connect"
+            preserveDestination: true
+          "bad-gateway":
+            target: "posts view"
+        connect:
+          success:
+            target: "$return"
+            fallback: "posts view"
+            replace: true
+        "post add":
+          success:
+            target: "post view"
+            bindings:
+              post: "$result.address"
+          "bad-request, conflict, unprocessable-entity":
+            target: "post add"
+            replace: true
+        "post edit":
+          success:
+            target: "post view"
+            bindings:
+              post: "$bindings.post"
+          "conflict[operation='archive']":
+            target: "posts view"
+            replace: true
+          "bad-request, conflict, unprocessable-entity":
+            target: "post edit"
+            bindings:
+              post: "$bindings.post"
+            replace: true
+
+      flow = Flow.make
+        flows: flows
+        router: router
+        navigation: navigation
+
+      try
+        await flow.start "/posts/p1/edit"
+        assert.equal flow.current.name, "post edit"
+        assert.equal flow.current.bindings.post, "p1"
+
+        # Optimistically navigate to post view with a draft slug binding
+        await flow.navigate
+          name: "post view"
+          bindings: { post: "draft-slug" }
+        assert.equal flow.current.name, "post view"
+        assert.equal flow.current.bindings.post, "draft-slug"
+
+        # Deferred Chicago validation error restores origin route and bindings
+        await flow.emit
+          scope: "response"
+          name: "unprocessable-entity"
+          origin:
+            route: "post edit"
+            target: "post view"
+            bindings: { post: "p1" }
+        assert.equal flow.current.name, "post edit"
+        assert.equal flow.current.bindings.post, "p1"
+        assert.equal navigation.currentEntry.url,
+          "https://central-park.test/posts/p1/edit"
+
+        # Property selector specificity routes archive conflict to posts view
+        await flow.navigate
+          name: "post view"
+          bindings: { post: "p1" }
+        await flow.emit
+          scope: "response"
+          name: "conflict"
+          operation: "archive"
+          origin:
+            route: "post edit"
+            target: "post view"
+            bindings: { post: "p1" }
+        assert.equal flow.current.name, "posts view"
+
+        # If the author already navigated elsewhere, stale origin is ignored
+        await flow.navigate { name: "post add" }
+        await flow.emit
+          name: "success"
+          result: { address: "temp-99" }
+        assert.equal flow.current.name, "post view"
+
+        await flow.navigate { name: "author add" }
+        assert.equal flow.current.name, "author add"
+
+        staleResult = await flow.emit
+          scope: "response"
+          name: "conflict"
+          origin:
+            route: "post add"
+            target: "post view"
+        assert.equal staleResult, undefined
+        assert.equal flow.current.name, "author add"
+        assert.equal navigation.currentEntry.url,
+          "https://central-park.test/authors/add"
+      finally
+        do flow.dispose
+
+    test "preserves or clears $return on Chicago bad-gateway events", ->
+      authenticated = false
+      navigation = createNavigation "/posts"
+      router = createRouteTable undefined, protectedRoutes: [ "post edit" ]
+      flows =
+        $global:
+          "authenticate, unauthorized":
+            target: "connect"
+            preserveDestination: true
+          "bad-gateway":
+            target: "posts view"
+        connect:
+          success:
+            target: "$return"
+            fallback: "posts view"
+            replace: true
+          onboard:
+            target: "author add"
+            replace: true
+          "bad-gateway":
+            target: "connect"
+            preserveDestination: true
+            replace: true
+        "author add":
+          success:
+            target: "$return"
+            fallback: "posts view"
+            replace: true
+
+      flow = undefined
+      before = ( source ) ->
+        for await context from source
+          if ( !context.data.public ) && ( !authenticated )
+            flow.emit
+              name: "authenticate"
+              destination:
+                name: context.data.name
+                bindings: context.bindings
+          else
+            yield context
+        return
+
+      flow = Flow.make
+        flows: flows
+        router: router
+        navigation: navigation
+        before: before
+
+      try
+        await flow.start "/posts"
+        await flow.navigate { name: "post edit", bindings: { post: "p1" }}
+        await waitMicrotasks()
+        assert.equal flow.current.name, "connect"
+
+        # connect.bad-gateway has preserveDestination: true -> keeps $return
+        await flow.emit { scope: "response", name: "bad-gateway" }
+        assert.equal flow.current.name, "connect"
+
+        authenticated = true
+        await flow.emit { name: "onboard" }
+        assert.equal flow.current.name, "author add"
+
+        # event.preserveDestination: true on $global.bad-gateway keeps $return
+        await flow.emit
+          scope: "response"
+          name: "bad-gateway"
+          preserveDestination: true
+        assert.equal flow.current.name, "posts view"
+
+        await flow.navigate { name: "connect" }
+        await flow.emit { name: "success" }
+        assert.equal flow.current.name, "post edit"
+        assert.equal flow.current.bindings.post, "p1"
+
+        # Without preserveDestination, $global.bad-gateway clears $return
+        authenticated = false
+        await flow.navigate { name: "post edit", bindings: { post: "p2" }}
+        await waitMicrotasks()
+        assert.equal flow.current.name, "connect"
+
+        authenticated = true
+        await flow.emit { name: "onboard" }
+        assert.equal flow.current.name, "author add"
+
+        await flow.emit { scope: "response", name: "bad-gateway" }
+        assert.equal flow.current.name, "posts view"
+
+        await flow.navigate { name: "connect" }
+        await flow.emit { name: "success" }
+        assert.equal flow.current.name, "posts view"
       finally
         do flow.dispose
 

@@ -4,13 +4,13 @@
 
 [![Hippocratic License HL3-CORE](https://img.shields.io/static/v1?label=Hippocratic%20License&message=HL3-CORE&labelColor=5e2751&color=bc8c3d)](https://firstdonoharm.dev/version/3/0/core.html)
 
-Cordoba is a reactive client-side router and declarative Flow Navigator built on the Navigation API. It coordinates navigation middleware pipelines and application lifecycle transitions (`authenticate`, `onboard`, `success`, `failure`, `cancel`, `disconnect`) with zero hard dependencies on `window` or `document`.
+Cordoba is a reactive client-side router and declarative Flow Navigator built on the Navigation API. It coordinates navigation middleware pipelines, application lifecycle transitions (`authenticate`, `onboard`, `success`, `failure`, `cancel`, `disconnect`), and Chicago Event Protocol semantic events (`bad-request`, `unauthorized`, `conflict`, `unprocessable-entity`, `bad-gateway`, etc.) with zero hard dependencies on `window` or `document`.
 
 ## Features
 
 - Built on the Navigation API (`@virtualstate/navigation`) for both browser and Node.js
-- DOM-free `Flow` navigator with scoped `<scope>.<event>` transition precedence
-- Multi-step `$return` destination preservation across `authenticate` and `onboard`
+- DOM-free `Flow` navigator with `@dashkite/reactive/event-selector` matching, specificity scoring, `Flow.isValidSelector`, and deferred optimistic `event.origin` rollback
+- Multi-step `$return` destination preservation across `authenticate`, `onboard`, and recoverable error transitions
 - Expression-driven route bindings (`$bindings.*`, `$result.*`, `$actor.*`, `$data.*`, `$identity`)
 - Same-URL `refresh` and `replace` history transitions
 - Composable async-generator middleware (`before`, `after`) via `@dashkite/river`

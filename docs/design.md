@@ -2,17 +2,13 @@
 
 This document describes the architecture of `@dashkite/cordoba`, a DOM-free reactive Navigation API router and declarative Flow Navigator. For formal function signatures and boundary contracts, read [Interfaces](interfaces.md).
 
----
-
 ## 1. Design Objectives
 
 Cordoba separates **URL resolution** (owned by an injected route adapter such as `@dashkite/monterey`) from **application flow transitions** (owned by Cordoba's `Flow` navigator).
 
 1. **DOM-Free & HTTP-Free Execution**: `Flow` has zero hard dependencies on `window`, `document`, Shadow DOM internals, HTTP transport, or global `Registry` singletons. It runs identically in Node.js (using `@virtualstate/navigation` `Navigation`) and in browsers.
-2. **Declarative Lifecycle Flows**: Instead of hardcoding route names inside view controllers or middleware, callers emit generic lifecycle events (`authenticate`, `onboard`, `success`, `failure`, `cancel`, `disconnect`), optionally qualified by a `scope` (`remove.success`, `comment-add.success`).
+2. **Declarative Lifecycle & Chicago Protocol Flows**: Instead of hardcoding route names inside view controllers or middleware, callers emit lifecycle events (`authenticate`, `onboard`, `success`, `failure`, `cancel`, `disconnect`) or semantic Chicago Event Protocol events (`bad-request`, `unauthorized`, `forbidden`, `not-found`, `method-not-allowed`, `conflict`, `unprocessable-entity`, `bad-gateway`, `internal-server-error`, `error`), qualified by `scope` and optional payload attributes matched via `@dashkite/reactive/event-selector`.
 3. **Backward Compatibility**: `Router.run({ before, after })` continues to support `@dashkite/registry` (`"application"` and `"presence"` `Topic`) and `Session.before` / `Session.after` middleware for existing applications while delegating internally to `Flow.make`.
-
----
 
 ## 2. Architecture Overview
 
@@ -30,35 +26,42 @@ A `Flow` instance coordinates two `@dashkite/reactive` channels driven by `@dash
    - `track` resolves the active navigation's completion promise once the item finishes or is filtered out by `Page.find` / `before`. A `runPipeline` recovery loop isolates in-flight errors in `Page.find` (`router.query`/`router.link`), `before`, or `after` by rejecting only the active navigation's deferred and restarting the listener on the open `navigations` channel without halting future navigations.
 
 2. **Flow Event Pipeline (`events` `Channel` + `EventReactor`)**:
-   - `emit(event)` strictly validates `event.name` (must be one of the six `lifecycleEvents` without `'.'`, requiring `{ scope, name }` for scoped events) and optional `event.scope` (`/^[a-zA-Z][\w\-]*$/`), failing fast with `TypeError` instead of silently ignoring malformed events, then sends a shallow copy onto `events`.
-   - `EventReactor.make(events.listen())` matches lifecycle events (`"authenticate, onboard, success, failure, cancel, disconnect"`) via `@dashkite/reactive/event-selector`.
-   - A single transition handler calls `Flow.resolveTransition(flows, current?.name, event)` so scoped and unqualified rules never double-fire.
+   - `Flow.make` pre-validates every selector key in `flows` with `Flow.isValidSelector`, failing fast on malformed selector syntax or unsupported `&` / `|` operators.
+   - `emit(event)` validates `event.name` (non-empty identifier matching `/^[a-zA-Z][\w\-]*$/` without `'.'`, requiring `{ scope, name }` for scoped events), optional `event.scope` (`/^[a-zA-Z][\w\-]*$/`), and optional `event.origin` (plain object), then sends a shallow copy onto `events`.
+   - `EventReactor.make(events.listen()).when("*", ...)` routes every validated event through a single transition handler so overlapping selectors never double-fire.
 
----
+## 3. Selector Specificity, Deferred Origin Resolution & `$return` Preservation
 
-## 3. Precedence & `$return` Preservation
+### Why Specificity Lives in `resolveTransition`
 
-### Why Precedence Lives in `resolveTransition`
+In `@dashkite/reactive/event-selector`, an unqualified selector such as `"success"` parses as `{ scope: "*", name: "success" }`, which matches both `{ name: "success" }` and `{ scope: "remove", name: "success" }`. Registering separate `.when` handlers on one `EventReactor` would invoke multiple handlers for a single event and depend on object key order.
 
-In `@dashkite/reactive/event-selector`, an unqualified selector such as `"success"` parses as `{ scope: "*", name: "success" }`, which matches both `{ name: "success" }` and `{ scope: "remove", name: "success" }`. Registering separate `.when` handlers for `"remove.success"` and `"success"` on one `EventReactor` would invoke both handlers for a single scoped event.
+Cordoba prevents double transitions and declaration-order traps by routing events through `.when("*", ...)` and evaluating `Flow.resolveTransition` per scope:
 
-Cordoba avoids double transitions by routing all six lifecycle events through one `EventReactor` match and evaluating `Flow.resolveTransition` in strict four-step precedence:
+1. Within a single `flowMap`, each selector key is split into top-level comma-separated clauses (ignoring commas inside quoted `[...]` values) and tested with `match(clause, event)`.
+2. Each matching clause receives a specificity score:
+   - Concrete non-negated scope (`<scope>.<name>` or `<scope>.*` where `<scope> != "*"`): `+4`
+   - Concrete non-negated name (`<name> != "*"`): `+2`
+   - Property predicate (`[...]`): `+1`
+3. The matching entry with the highest specificity score wins within that `flowMap` (breaking ties in favor of earlier declaration order), so `"remove.success"` (`score 6`) beats `"success"` (`score 2`) even when `"success"` is declared first, and `"conflict[operation='archive']"` (`score 3`) beats `"bad-request, conflict, unprocessable-entity"` (`score 2`).
+4. Route-level flow tables are searched ahead of `flows.$global`, so any route-level match always overrides `$global`.
 
-1. `flows[routeName]["<scope>.<name>"]` (when `event.scope` is non-empty)
-2. `flows[routeName]["<name>"]`
-3. `flows.$global["<scope>.<name>"]` (when `event.scope` is non-empty)
-4. `flows.$global["<name>"]`
+### Deferred Optimistic Origin Resolution (`event.origin`)
+
+Optimistic HX workflows navigate immediately from an authoring route `A` (such as `"post edit"` with `{ post: "p1" }`) to a destination route `B` (such as `"post view"`) while the persistence request continues in the background. If that background request later emits a terminal Chicago failure event carrying `origin: { route, target?, bindings? }`:
+
+1. **Stale Navigation Guard**: If `origin.target` is a non-empty string and `current.name` differs from both `origin.target` and `origin.route`, the author has already moved on to an unrelated route; Cordoba ignores the stale failure and returns `undefined` without hijacking their active page.
+2. **Origin-First Lookup**: Otherwise Cordoba searches `flows[origin.route]` first, then `flows[current.name]` (when different), and finally `flows.$global`.
+3. **Origin Binding Restoration**: `origin.bindings` is merged into `bindingContext.bindings` alongside `current.bindings` and `event.bindings`, ensuring `$bindings.<param>` templates on `flows[origin.route]` (such as `$bindings.post`) restore the original route parameters cleanly.
 
 ### Multi-Step `$return` Lifecycle
 
-Authentication and onboarding often span multiple views (`protected route -> connect -> author add -> protected route`):
+Authentication, onboarding, and recoverable error flows often span multiple views (`protected route -> connect -> author add -> protected route`):
 
-1. When either a transition or an emitted event sets `preserveDestination: true` (typically `$global.authenticate` or a route-guard `authenticate` event), Cordoba captures `event.destination`, `{ name: event.route, bindings: event.bindings }`, or `current`—unless `candidate.name == transition.target` (preventing self-clobbering if authentication is re-triggered while already on `connect`).
+1. When either a transition or an emitted event sets `preserveDestination: true` (such as `$global["authenticate, unauthorized"]` or a route-guard `authenticate` event), Cordoba captures `event.destination`, `{ name: event.route, bindings: event.bindings }`, `{ name: event.origin.route, bindings: event.origin.bindings }`, or `current`—unless `candidate.name == transition.target` or an error transition without an explicit candidate is preserving an already-saved `$return`.
 2. An intermediate transition such as `connect.onboard -> author add` does not clear the saved destination, so `$return` survives onboarding.
 3. When a transition targets `"$return"`, Cordoba pops the saved destination and merges its bindings with any resolved `transition.bindings`. If no destination was saved, it uses `transition.fallback` if present, or rejects with an error.
-4. Emitting `"cancel"` or `"disconnect"` clears any saved `$return` destination (and `"disconnect"` invokes `options.onDisconnect` if provided). Emitting `"failure"` also clears any saved `$return` destination when it executes a `failure` transition (such as `$global.failure` to `posts view`) without `preserveDestination: true` on either the transition or the event, while preserving `$return` when no `failure` transition runs (allowing in-page retries).
-
----
+4. Emitting `"cancel"` or `"disconnect"` always clears any saved `$return` destination (and `"disconnect"` invokes `options.onDisconnect` if provided). Emitting any error event (`!(event.name in [ "authenticate", "onboard", "success", "cancel", "disconnect" ])`, covering `"failure"` and Chicago error events such as `"bad-gateway"`, `"conflict"`, and `"not-found"`) clears `$return` when it executes a transition without `preserveDestination: true` on either the transition or the event, while preserving `$return` when `preserveDestination: true` is set or when no transition runs (allowing in-page retries).
 
 ## 4. Same-URL Refresh & History Replacement
 
@@ -67,8 +70,6 @@ In browser workflows such as adding or removing an embedded comment on `post vie
 - Legacy `Navigate.bridge` dropped navigations whenever `url.href == currentUrl`.
 - `Flow.navigate` forwards `{ history: "replace", info: { refresh: true, ... } }` to `navigation.navigate`, and `Navigate.bridge` intercepts whenever `changed || Boolean(event.info?.refresh)` is true.
 - This re-runs `Page.find -> before -> Page.go -> after` without adding a duplicate browser history entry.
-
----
 
 ## 5. Browser Polyfill & Dual Build Targets
 

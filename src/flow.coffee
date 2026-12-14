@@ -1,25 +1,43 @@
 import Channel from "@dashkite/reactive/channel"
 import EventReactor from "@dashkite/reactive/event-reactor"
+import match from "@dashkite/reactive/event-selector"
 import { start } from "@dashkite/river"
 import { pipe, identity } from "@dashkite/joy/function"
 import { getx } from "@dashkite/joy/object"
 import { isObject, isFunction, isString } from "@dashkite/joy/type"
 
-lifecycleEvents = [
+nonErrorEvents = [
   "authenticate"
   "onboard"
   "success"
-  "failure"
   "cancel"
   "disconnect"
 ]
 
-lifecyclePattern = lifecycleEvents.join ", "
+identifierPattern = /^[a-zA-Z][\w\-]*$/
 
-scopePattern = /^[a-zA-Z][\w\-]*$/
+horizontalSpacePattern = /^[ \t]+|[ \t]+$/g
+
+newlinePattern = /[\r\n]/
+
+probeEvent =
+  scope: "probe"
+  name: "probe"
+
+Score =
+  scope: 4
+  name: 2
+  property: 1
+  none: 0
 
 dottedEventMessage = "cordoba: event.name must not contain '.' " +
   "(use { scope, name } instead)"
+
+invalidEventNameMessage =
+  "cordoba: event.name must be a valid identifier without '.'"
+
+invalidEventScopeMessage =
+  "cordoba: event.scope must be a valid identifier without '.'"
 
 bindingExpressionPattern = /^(\$(?:bindings|result|actor|data))\.(.+)$/
 
@@ -87,11 +105,175 @@ Navigate =
           navigation.removeEventListener "navigate", onNavigate
         , { once: true }
 
+Selector =
+
+  trim: ( text ) ->
+    text.replace horizontalSpacePattern, ""
+
+  step: ( state, character ) ->
+    if state.quote?
+      state.buffer += character
+      if character == state.quote
+        state.quote = undefined
+    else if ( character == "'" ) || ( character == "\"" )
+      state.quote = character
+      state.buffer += character
+    else if ( character == "&" ) || ( character == "|" )
+      state.valid = false
+    else if character == "["
+      if state.depth > 0
+        state.valid = false
+      else
+        state.depth += 1
+        state.buffer += character
+    else if character == "]"
+      if state.depth == 0
+        state.valid = false
+      else
+        state.depth -= 1
+        state.buffer += character
+    else if ( character == "," ) && ( state.depth == 0 )
+      state.clauses.push state.buffer
+      state.buffer = ""
+    else
+      state.buffer += character
+
+  split: ( pattern ) ->
+    if ( !( isNonEmptyString pattern )) || ( newlinePattern.test pattern )
+      undefined
+    else
+      state =
+        clauses: []
+        buffer: ""
+        quote: undefined
+        depth: 0
+        valid: true
+
+      for character in pattern
+        Selector.step state, character
+        if !state.valid
+          break
+
+      if state.valid && ( !state.quote? ) && ( state.depth == 0 )
+        state.clauses.push state.buffer
+        trimmed = ( Selector.trim item for item in state.clauses )
+        if trimmed.every ( item ) -> item != ""
+          trimmed
+        else
+          undefined
+      else
+        undefined
+
+  isValidClause: ( clause ) ->
+    try
+      Boolean ( match clause, probeEvent ) || true
+    catch
+      false
+
+  isValid: ( pattern ) ->
+    clauses = Selector.split pattern
+    ( clauses? ) && ( clauses.every Selector.isValidClause )
+
+  scoreClause: ( clause ) ->
+    negated = clause.startsWith "!"
+    body = if negated
+      Selector.trim ( clause.slice 1 )
+    else
+      clause
+    bracket = body.indexOf "["
+    hasProperty = bracket >= 0
+    head = if hasProperty
+      Selector.trim ( body.slice 0, bracket )
+    else
+      body
+    dot = head.indexOf "."
+    hasDot = dot >= 0
+    scope = if hasDot
+      Selector.trim ( head.slice 0, dot )
+    else
+      "*"
+    name = if hasDot
+      Selector.trim ( head.slice ( dot + 1 ))
+    else
+      head
+
+    scopeScore = if ( !negated ) && ( scope != "*" )
+      Score.scope
+    else
+      Score.none
+    nameScore = if ( !negated ) && ( name != "*" )
+      Score.name
+    else
+      Score.none
+    propertyScore = if hasProperty then Score.property else Score.none
+    scopeScore + nameScore + propertyScore
+
+  evaluateClause: ( clause, event, pattern ) ->
+    try
+      Boolean ( match clause, event )
+    catch
+      throw new TypeError "cordoba: invalid event selector #{ pattern }"
+
+  matchPattern: ( pattern, event ) ->
+    clauses = Selector.split pattern
+    if !clauses?
+      throw new TypeError "cordoba: invalid event selector #{ pattern }"
+    else
+      matchedScore = undefined
+      for clause in clauses
+        if Selector.evaluateClause clause, event, pattern
+          score = Selector.scoreClause clause
+          if ( !matchedScore? ) || ( score > matchedScore )
+            matchedScore = score
+      matchedScore
+
+  selectFromMap: ( flowMap, event ) ->
+    if isObject flowMap
+      selected = undefined
+      bestScore = -1
+      for pattern, transition of flowMap
+        score = Selector.matchPattern pattern, event
+        if ( score? ) && ( score > bestScore )
+          bestScore = score
+          selected = transition
+      selected
+    else
+      undefined
+
+Origin =
+
+  isStale: ( event, routeName ) ->
+    originRoute = event.origin?.route
+    originTarget = event.origin?.target
+    ( isNonEmptyString originRoute ) &&
+      ( isNonEmptyString originTarget ) &&
+      ( isNonEmptyString routeName ) &&
+      ( routeName != originTarget ) &&
+      ( routeName != originRoute )
+
+  resolveScopes: ( routeName, event ) ->
+    scopes = []
+    originRoute = event.origin?.route
+    if isNonEmptyString originRoute
+      scopes.push { key: originRoute, source: "origin" }
+    if ( isNonEmptyString routeName ) && ( routeName != originRoute )
+      scopes.push { key: routeName, source: "current" }
+    scopes.push { key: "$global", source: "global" }
+    scopes
+
+validateFlowSelectors = ( flows ) ->
+  for _, flowMap of flows when isObject flowMap
+    for pattern of flowMap
+      if !( Selector.isValid pattern )
+        throw new TypeError "cordoba: invalid event selector #{ pattern }"
+  return
+
 validateMakeOptions = ( options ) ->
   if !( isObject options )
     throw new TypeError "cordoba: options must be an object"
   if !( isObject options.flows )
     throw new TypeError "cordoba: flows must be an object"
+  validateFlowSelectors options.flows
   validRouter = ( isObject options.router ) &&
     ( isFunction options.router.query ) &&
     ( isFunction options.router.link )
@@ -104,42 +286,42 @@ validateMakeOptions = ( options ) ->
   if ( options.onDisconnect? ) && ( !( isFunction options.onDisconnect ))
     throw new TypeError "cordoba: onDisconnect must be a function"
 
-validateLifecycleEvent = ( event ) ->
+validateEvent = ( event ) ->
   if ( !event? ) || ( !( isNonEmptyString event.name ))
     throw new TypeError "cordoba: event.name must be a non-empty string"
   if event.name.includes "."
     throw new TypeError dottedEventMessage
-  if !( event.name in lifecycleEvents )
-    throw new TypeError "cordoba: unknown lifecycle event #{ event.name }"
+  if !( identifierPattern.test event.name )
+    throw new TypeError invalidEventNameMessage
   if event.scope?
     validScope = ( isNonEmptyString event.scope ) &&
-      ( scopePattern.test event.scope )
+      ( identifierPattern.test event.scope )
     if !validScope
-      msg = "cordoba: event.scope must be a valid identifier without '.'"
-      throw new TypeError msg
+      throw new TypeError invalidEventScopeMessage
+  if ( event.origin? ) && ( !( isObject event.origin ))
+    throw new TypeError "cordoba: event.origin must be an object"
   return
 
-resolveTransition = ( flows, routeName, event ) ->
+resolveMatch = ( flows, routeName, event ) ->
   if !( isObject flows )
     throw new TypeError "cordoba: flows must be an object"
-  if ( !event? ) || ( !( isNonEmptyString event.name ))
-    throw new TypeError "cordoba: event.name must be a non-empty string"
-  if event.name.includes "."
-    throw new TypeError dottedEventMessage
+  validateEvent event
 
-  hasScope = isNonEmptyString event.scope
-  scopedKey = if hasScope then "#{ event.scope }.#{ event.name }"
-  routeFlows = if routeName? then flows[ routeName ]
-  globalFlows = flows.$global
-
-  if hasScope && ( routeFlows?[ scopedKey ]? )
-    routeFlows[ scopedKey ]
-  else if routeFlows?[ event.name ]?
-    routeFlows[ event.name ]
-  else if hasScope && ( globalFlows?[ scopedKey ]? )
-    globalFlows[ scopedKey ]
+  if Origin.isStale event, routeName
+    undefined
   else
-    globalFlows?[ event.name ]
+    matched = undefined
+    for entry in Origin.resolveScopes routeName, event
+      candidate = Selector.selectFromMap flows[ entry.key ], event
+      if candidate?
+        matched =
+          transition: candidate
+          source: entry.source
+        break
+    matched
+
+resolveTransition = ( flows, routeName, event ) ->
+  ( resolveMatch flows, routeName, event )?.transition
 
 resolveBindings = ( templateBindings, context = {}) ->
   if templateBindings?
@@ -166,9 +348,15 @@ selectCandidate = ( event, current ) ->
   else if event.route?
     name: event.route
     bindings: event.bindings ? {}
+  else if isNonEmptyString event.origin?.route
+    name: event.origin.route
+    bindings: Object.assign {}, event.origin.bindings, event.bindings
   else if current?
     name: current.name
     bindings: current.bindings ? {}
+
+isErrorEvent = ( event ) ->
+  !( event.name in nonErrorEvents )
 
 makeFlow = ( options ) ->
   validateMakeOptions options
@@ -296,58 +484,88 @@ makeFlow = ( options ) ->
         name: transition.fallback
         bindings: resolvedBindings
       else
-        msg = "cordoba: $return has no saved destination and no fallback"
-        throw new Error msg
+        message = "cordoba: $return has no saved destination and no fallback"
+        throw new Error message
     else
+      preserve = Boolean (
+        transition.preserveDestination || event.preserveDestination
+      )
       if event.name == "cancel"
         returnTarget = undefined
-      else if ( event.name == "failure" ) &&
-          ( !( transition.preserveDestination || event.preserveDestination ))
+      else if ( isErrorEvent event ) && ( !preserve )
         returnTarget = undefined
       name: transition.target
       bindings: resolvedBindings
 
+  mergeBindings = ( event, source ) ->
+    if source == "current"
+      Object.assign {}, event.origin?.bindings, current?.bindings,
+        event.bindings
+    else
+      Object.assign {}, current?.bindings, event.origin?.bindings,
+        event.bindings
+
+  shouldCaptureReturn = ( event ) ->
+    hasExplicit = ( event.destination? ) ||
+      ( event.route? ) ||
+      ( isNonEmptyString event.origin?.route )
+    ( !( isErrorEvent event )) || ( !returnTarget? ) || hasExplicit
+
+  captureReturnTarget = ( transition, event ) ->
+    preserve = Boolean (
+      transition.preserveDestination || event.preserveDestination
+    )
+    if preserve && ( shouldCaptureReturn event )
+      candidate = selectCandidate event, current
+      if ( candidate? ) && ( candidate.name != transition.target )
+        returnTarget =
+          name: candidate.name
+          bindings: candidate.bindings ? {}
+    return
+
+  buildBindingContext = ( event, source ) ->
+    resolvedIdentity = if isFunction options.identity
+      do options.identity
+    else
+      options.identity
+
+    bindings: mergeBindings event, source
+    result: event.result ? {}
+    actor: event.actor ? {}
+    data: event.data ? current?.data ? {}
+    identity: event.identity ? resolvedIdentity
+
+  executeTransition = ( matched, event ) ->
+    { transition, source } = matched
+    captureReturnTarget transition, event
+    bindingContext = buildBindingContext event, source
+    resolvedBindings = resolveBindings transition.bindings, bindingContext
+    target = resolveTarget transition, event, resolvedBindings
+
+    await navigate target,
+      replace: Boolean transition.replace
+      refresh: true
+
   handleEvent = ( event ) ->
-    transition = resolveTransition flows, current?.name, event
     if event.name == "disconnect"
       returnTarget = undefined
       if options.onDisconnect?
         await options.onDisconnect event
 
-    if transition?
-      if transition.preserveDestination || event.preserveDestination
-        candidate = selectCandidate event, current
-        if ( candidate? ) && ( candidate.name != transition.target )
-          returnTarget =
-            name: candidate.name
-            bindings: candidate.bindings ? {}
-
-      resolvedIdentity = if isFunction options.identity
-        do options.identity
-      else
-        options.identity
-
-      bindingContext =
-        bindings: Object.assign {}, current?.bindings, event.bindings
-        result: event.result ? {}
-        actor: event.actor ? {}
-        data: event.data ? current?.data ? {}
-        identity: event.identity ? resolvedIdentity
-
-      resolvedBindings = resolveBindings transition.bindings, bindingContext
-      target = resolveTarget transition, event, resolvedBindings
-
-      await navigate target,
-        replace: Boolean transition.replace
-        refresh: true
-    else
-      if event.name == "cancel"
-        returnTarget = undefined
+    if Origin.isStale event, current?.name
       undefined
+    else
+      matched = resolveMatch flows, current?.name, event
+      if matched?
+        await executeTransition matched, event
+      else
+        if event.name == "cancel"
+          returnTarget = undefined
+        undefined
 
   eventReactor = EventReactor
     .make events.listen()
-    .when lifecyclePattern, ( payload ) ->
+    .when "*", ( payload ) ->
       itemDeferred = pending.get payload
       pending.delete payload
       try
@@ -424,7 +642,7 @@ makeFlow = ( options ) ->
   emit = ( event ) ->
     if disposed
       throw new Error "cordoba: flow navigator has been disposed"
-    validateLifecycleEvent event
+    validateEvent event
 
     payload = { event... }
     new Promise ( resolve, reject ) ->
@@ -454,6 +672,7 @@ makeFlow = ( options ) ->
   handle
 
 Flow =
+  isValidSelector: Selector.isValid
   resolveTransition: resolveTransition
   resolveBindings: resolveBindings
   make: makeFlow
